@@ -1,9 +1,9 @@
 // Service Worker — يخزّن واجهة التطبيق فقط (لا يخزّن أي ملفات أو بيانات من Drive)
-const CACHE = 'ecc-shell-v1.0.0';
+const CACHE = 'ecc-shell-v1.1.0';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/config.js', 'js/drive.js', 'js/mockdrive.js', 'js/store.js', 'js/util.js', 'js/zip.js', 'js/package.js',
-  'icons/icon-192.png', 'icons/icon-512.png',
+  'js/app.js', 'js/auth.js', 'js/config.js', 'js/drive.js', 'js/mockdrive.js', 'js/store.js', 'js/util.js', 'js/zip.js', 'js/package.js',
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/contours.svg',
 ];
 
 self.addEventListener('install', e => {

@@ -5,12 +5,13 @@ import { MockDrive } from './mockdrive.js';
 import { Store, projectFolderName } from './store.js';
 import { openSink, openFileSink } from './zip.js';
 import { buildPackage, planPackage, packageFileName } from './package.js';
+import { bio, savedEmail, saveEmail, sha256, isAllowedAccount, bioErrorMessage, RELOCK_AFTER_MS } from './auth.js';
 import {
   SECTIONS, SECTION_KEYS, esc, fmtSize, fmtDate, fmtDateTime, ext, guessSection, debounce,
   toast, modal, confirmDialog, copyText, downloadBlob, isoDay,
 } from './util.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 const S = { drive: null, store: null, uploads: [], view: null, filters: {}, installPrompt: null };
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -28,6 +29,9 @@ async function main() {
   if (params.has('demo') || params.has('live')) history.replaceState(null, '', location.pathname + location.hash);
   const demo = localStorage.getItem('ecc_mode') === 'demo';
   document.body.classList.toggle('is-demo', demo);
+  setupRelock();
+  bio.supported().then(v => { S.bioOk = v; });
+  if (bio.enabled() && !bio.unlocked()) await lockScreen({ auto: true });
   const configured = CONFIG.GOOGLE_CLIENT_ID && !CONFIG.GOOGLE_CLIENT_ID.startsWith('PUT_');
   if (!demo && !configured) return renderLogin({ needsSetup: true });
   S.drive = demo ? new MockDrive() : new GoogleDrive(CONFIG.GOOGLE_CLIENT_ID);
@@ -38,6 +42,7 @@ async function main() {
 }
 
 async function boot() {
+  if (!await checkAccount()) return;
   document.body.classList.add('signed-in');
   renderShell();
   $('#view').innerHTML = `<div class="loading"><div class="spinner"></div><p>جاري تحميل بياناتك من Google Drive…</p></div>`;
@@ -48,7 +53,8 @@ async function boot() {
     $('#view').innerHTML = `<div class="empty"><h2>تعذّر فتح البيانات</h2><p>${esc(e.message)}</p><button class="btn primary" onclick="location.reload()">إعادة المحاولة</button></div>`;
     return;
   }
-  S.drive.about().then(u => { $('#userName').textContent = u?.displayName || u?.emailAddress || ''; }).catch(() => {});
+  const showUser = u => { $('#userName').textContent = u?.displayName || u?.emailAddress || ''; };
+  if (S.drive.user) showUser(S.drive.user); else S.drive.about().then(showUser).catch(() => {});
   S.store.addEventListener('change', () => { updateStatus(); S.view?.update ? S.view.update() : route(); });
   window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', () => {
@@ -86,48 +92,151 @@ function showReconnect() {
   document.body.prepend(bar);
 }
 
+// ============ الشعار والأيقونات ============
+const MARK_SVG = `<svg viewBox="0 0 64 64" aria-hidden="true"><circle class="ring" cx="32" cy="32" r="29" fill="none" stroke-width="3"/>
+  <path class="t1" d="M32 32V6a26 26 0 0 1 26 26z"/><path class="t1" d="M32 32v26A26 26 0 0 1 6 32z"/>
+  <path class="t2" d="M32 32H6A26 26 0 0 1 32 6z"/><path class="t2" d="M32 32h26a26 26 0 0 1-26 26z"/>
+  <circle cx="32" cy="32" r="3.5" fill="#fff"/></svg>`;
+const markHtml = (big = false) => `<span class="mark${big ? ' big' : ''}">${MARK_SVG}<b>ECC</b></span>`;
+const FP_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M12 11c0 3.5-1 6.5-2.6 8.6"/><path d="M8.4 7.2A5 5 0 0 1 17 11c0 1.4-.1 2.8-.4 4.1"/><path d="M5.5 9.5A7 7 0 0 1 7 6.4"/><path d="M5 13.5c.3-.8.4-1.6.4-2.5"/><path d="M14.6 21c.5-1.3.9-2.7 1.1-4.2"/><path d="M9.5 11a2.5 2.5 0 0 1 5 0c0 2.6-.5 5.1-1.5 7.3"/><path d="M19.4 15.5c.4-1.4.6-3 .6-4.5A8 8 0 0 0 7.3 4.6"/><path d="M6.5 17.8c.9-1.6 1.5-3.4 1.5-5.3"/></svg>`;
+const MAIL_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>`;
+const G_SVG = `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 38.2 44 33 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>`;
+
+// ============ الثيم ============
+const THEMES = [['auto', 'تلقائي'], ['light', 'فاتح'], ['dark', 'داكن']];
+function setTheme(t) {
+  localStorage.setItem('ecc_theme', t);
+  document.documentElement.dataset.theme = t;
+  const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#0b151a' : '#0d5961');
+}
+
+// ============ قفل البصمة ============
+function lockScreen({ auto = false } = {}) {
+  return new Promise(resolve => {
+    $('#lock')?.remove();
+    const el = document.createElement('div');
+    el.id = 'lock';
+    el.className = 'lock';
+    const email = savedEmail();
+    el.innerHTML = `
+      <div class="lock-card">
+        ${markHtml(true)}
+        <h2>المنصة مقفولة 🔒</h2>
+        ${email ? `<p class="muted small" dir="ltr" style="margin:0">${esc(email)}</p>` : ''}
+        <button class="fp-btn" id="fpBtn" aria-label="افتح بالبصمة">${FP_SVG}</button>
+        <p style="margin:0">المس الزر وحط صباعك على الحساس</p>
+        <p class="err small" id="fpErr" style="margin:0;min-height:1.4em"></p>
+        <button class="btn link sm" id="fpReset">مش قادر أفتح بالبصمة؟</button>
+      </div>`;
+    document.body.append(el);
+    const btn = $('#fpBtn', el);
+    const go = async (silent = false) => {
+      btn.classList.add('busy'); $('#fpErr', el).textContent = '';
+      try {
+        await bio.verify();
+        btn.classList.remove('busy'); btn.classList.add('ok');
+        setTimeout(() => { el.remove(); resolve(); }, 250);
+      } catch (e) {
+        btn.classList.remove('busy');
+        if (!silent) $('#fpErr', el).textContent = bioErrorMessage(e);
+      }
+    };
+    btn.onclick = () => go(false);
+    $('#fpReset', el).onclick = async () => {
+      if (!await confirmDialog('إعادة ضبط الدخول', 'هيتم إلغاء البصمة وتسجيل الخروج من الجهاز ده، وتسجل الدخول تاني بحساب Google.\nبياناتك على Drive مش هتتأثر.', { okLabel: 'إعادة ضبط' })) return;
+      bio.disable();
+      try { S.drive?.signOut?.(); } catch { /* ignore */ }
+      ['ecc_token', 'ecc_consented', 'ecc_cache'].forEach(k => localStorage.removeItem(k));
+      location.reload();
+    };
+    if (auto) go(true);
+  });
+}
+
+function setupRelock() {
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+    if (bio.enabled() && hiddenAt && Date.now() - hiddenAt > RELOCK_AFTER_MS && !S.uploads.some(u => u.status === 'uploading')) {
+      bio.lock(); lockScreen({ auto: true });
+    }
+  });
+}
+
+// ============ التحقق من الحساب (قبل ما المنصة تلمس Drive) ============
+async function checkAccount() {
+  if (S.drive.isDemo) return true;
+  let email;
+  try { email = ((await S.drive.about())?.emailAddress || '').toLowerCase(); }
+  catch (e) {
+    if (e.name === 'AuthError') { renderLogin({ error: 'انتهت الجلسة، سجّل الدخول مرة أخرى' }); return false; }
+    if (savedEmail()) return true; // بدون نت: الحساب اتأكدنا منه قبل كده على الجهاز ده
+    throw e;
+  }
+  if (!await isAllowedAccount(email, CONFIG.ALLOWED_ACCOUNTS_SHA256)) {
+    const code = await sha256(email);
+    S.drive.signOut();
+    renderLogin({ error: `الحساب ${email} غير مسموح له بفتح المنصة. سجّل الدخول بالحساب المعتمد.`, rejectedCode: code });
+    return false;
+  }
+  if (savedEmail() && savedEmail() !== email) localStorage.removeItem('ecc_cache'); // حساب مختلف: امسح كاش الحساب القديم
+  saveEmail(email);
+  return true;
+}
+
 // ============ شاشة الدخول ============
-function renderLogin({ needsSetup = false, error = '' }) {
+function renderLogin({ needsSetup = false, error = '', rejectedCode = '' }) {
   document.body.classList.remove('signed-in');
+  const demo = localStorage.getItem('ecc_mode') === 'demo';
+  const email = savedEmail();
   $('#app').innerHTML = `
   <div class="login">
     <div class="login-card">
-      <div class="logo big">ECC</div>
+      ${markHtml(true)}
       <h1>منصة أصل بيانات المساحة</h1>
-      <p class="muted">ملفات DWG • نقاط الثوابت • تقارير الرفع • الكميات<br>كل البيانات على Google Drive الخاص بك — ولا شيء يُشارك إلا بقرارك.</p>
-      ${error ? `<div class="banner error">${esc(error)}</div>` : ''}
-      ${needsSetup ? `<div class="banner warn">لم يتم ضبط <b>Google Client ID</b> بعد في ملف <code>js/config.js</code>.<br>اتبع الخطوة 2 في دليل التشغيل (README.md)، أو جرّب المنصة الآن بالوضع التجريبي.</div>` : ''}
-      <button class="btn primary lg" id="loginBtn" ${needsSetup ? 'disabled' : ''}>
-        <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 38.2 44 33 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>
-        ${S.drive?.everConsented?.() ? 'متابعة بحساب Google' : 'تسجيل الدخول بحساب Google'}
+      <p class="muted small lead">كل بياناتك على Google Drive الخاص بك — ولا شيء يُشارك إلا بقرارك.</p>
+      <div class="features"><span>📐 DWG</span><span>📍 الثوابت</span><span>📄 تقارير الرفع</span><span>📊 الكميات</span></div>
+      ${error ? `<div class="banner error small">${esc(error)}${rejectedCode ? `<br><span class="tiny">لو عايز تسمح للحساب ده: أضف الكود ده في <code>js/config.js</code>:<br><code style="user-select:all;word-break:break-all;white-space:normal">${rejectedCode}</code></span>` : ''}</div>` : ''}
+      ${needsSetup && !demo ? `<div class="banner warn small">لم يتم ضبط <b>Google Client ID</b> بعد في ملف <code>js/config.js</code>.<br>اتبع الخطوة 2 في دليل التشغيل (README.md)، أو جرّب المنصة الآن بالوضع التجريبي.</div>` : ''}
+      ${demo ? '' : `<label class="field"><span>${MAIL_SVG}</span><input type="email" id="loginEmail" dir="ltr" placeholder="الإيميل (Gmail)" autocomplete="email" value="${esc(email)}"></label>`}
+      <button class="btn primary lg" id="loginBtn" ${needsSetup && !demo ? 'disabled' : ''}>
+        ${demo ? '▶ دخول الوضع التجريبي' : `${G_SVG} ${email && S.drive?.everConsented?.() ? 'متابعة' : 'تسجيل الدخول'} بحساب Google`}
       </button>
-      <button class="btn link" id="demoBtn">${localStorage.getItem('ecc_mode') === 'demo' ? 'دخول الوضع التجريبي' : 'تجربة بدون حساب (وضع تجريبي — البيانات في المتصفح فقط)'}</button>
-      ${localStorage.getItem('ecc_mode') === 'demo' ? '<button class="btn link" id="liveBtn">الرجوع لوضع Google Drive الحقيقي</button>' : ''}
-      <p class="tiny muted">الصلاحية المطلوبة: <b>drive.file</b> — المنصة ترى فقط الملفات التي أنشأتها هي، ولا تقرأ باقي ملفات Drive.</p>
+      ${bio.enabled() ? `<p class="tiny muted" style="margin:0">🔒 البصمة مفعّلة على الجهاز ده</p>` : ''}
+      <div class="divider">أو</div>
+      <button class="btn link sm" id="demoBtn">${demo ? 'الرجوع لوضع Google Drive الحقيقي' : 'تجربة بدون حساب (وضع تجريبي — البيانات في المتصفح فقط)'}</button>
+      <p class="tiny muted" style="margin:0">الصلاحية المطلوبة: <b>drive.file</b> — المنصة ترى فقط الملفات التي أنشأتها هي.</p>
     </div>
   </div>`;
-  $('#loginBtn').onclick = async () => {
-    try { await S.drive.signIn(); await boot(); }
-    catch (e) { toast(e.message, 'error', 6000); }
+  const go = async () => {
+    const typed = ($('#loginEmail')?.value || '').trim().toLowerCase();
+    if (typed && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(typed)) return toast('اكتب إيميل صحيح', 'warn');
+    try {
+      if (!S.drive) return location.reload();
+      await S.drive.signIn({ hint: typed, select: !typed && !demo });
+      await boot();
+    } catch (e) { toast(e.message, 'error', 6000); }
   };
-  $('#demoBtn').onclick = async () => {
-    if (localStorage.getItem('ecc_mode') !== 'demo') { localStorage.setItem('ecc_mode', 'demo'); return location.reload(); }
-    await S.drive.signIn(); await boot();
+  $('#loginBtn').onclick = go;
+  $('#loginEmail')?.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  $('#demoBtn').onclick = () => {
+    if (demo) localStorage.removeItem('ecc_mode'); else localStorage.setItem('ecc_mode', 'demo');
+    location.reload();
   };
-  const live = $('#liveBtn');
-  if (live) live.onclick = () => { localStorage.removeItem('ecc_mode'); location.reload(); };
 }
 
 // ============ الإطار العام ============
 function renderShell() {
   $('#app').innerHTML = `
   <header class="topbar">
-    <a href="#/" class="brand"><span class="logo">ECC</span><span class="brand-text">أصل بيانات المساحة</span></a>
+    <a href="#/" class="brand">${markHtml()}<span class="brand-text">أصل بيانات المساحة</span></a>
     <form class="top-search" id="topSearch" role="search">
       <input type="search" name="q" placeholder="ابحث في كل الملفات والمشاريع…" autocomplete="off">
     </form>
     <div class="top-right">
       <span id="status" class="status"></span>
+      <button class="icon-btn theme-btn" id="themeBtn" title="تبديل الوضع الفاتح/الداكن">🌓</button>
       <a href="#/settings" class="user" id="userName" title="الإعدادات"></a>
     </div>
   </header>
@@ -139,6 +248,12 @@ function renderShell() {
   </nav>
   <main id="view" class="view"></main>
   <aside id="uploads" class="uploads hidden"></aside>`;
+  $('#themeBtn').onclick = () => {
+    const cur = document.documentElement.dataset.theme;
+    const dark = cur === 'dark' || (cur === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+    setTheme(dark ? 'light' : 'dark');
+    if (location.hash === '#/settings') route();
+  };
   $('#topSearch').onsubmit = e => {
     e.preventDefault();
     const q = new FormData(e.target).get('q');
@@ -205,7 +320,7 @@ function viewProjects() {
         <div class="pcard-top">${p.code ? `<span class="code">${esc(p.code)}</span>` : ''}${p.status === 'archived' ? '<span class="chip gray">مؤرشف</span>' : ''}${st.shares ? `<span class="chip warn" title="مشاركات فعّالة">🔗 ${st.shares}</span>` : ''}</div>
         <h3>${esc(p.name)}</h3>
         <div class="muted small">${esc([p.client, p.location].filter(Boolean).join(' • ') || '—')}</div>
-        <div class="counts">${SECTION_KEYS.map(k => `<span title="${esc(SECTIONS[k].label)}">${SECTIONS[k].icon} ${st.counts[k]}</span>`).join('')}</div>
+        <div class="counts">${SECTION_KEYS.map(k => `<span data-k="${k}" title="${esc(SECTIONS[k].label)}">${SECTIONS[k].icon} ${st.counts[k]}</span>`).join('')}</div>
         <div class="pcard-foot muted small"><span>${st.total} ملف • ${fmtSize(st.size)}</span><span>${fmtDate(st.last || p.updatedAt)}</span></div>
       </a>`).join('')
       : `<div class="empty"><div class="big-icon">🗂️</div><h2>${S.store.projects.length ? 'لا توجد نتائج' : 'ابدأ بإنشاء أول مشروع'}</h2><p class="muted">كل مشروع بيتعمل له فولدر على Drive فيه 4 أقسام: DWG، الثوابت، تقارير الرفع، الكميات.</p></div>`;
@@ -293,7 +408,7 @@ function viewProject(id, section) {
   const renderTabs = () => {
     const st = S.store.projectStats(id);
     $('#tabs').innerHTML = [['all', '📁', 'الكل', st.total], ...SECTION_KEYS.map(k => [k, SECTIONS[k].icon, SECTIONS[k].label, st.counts[k]])]
-      .map(([k, ic, l, n]) => `<a href="#/p/${id}${k === 'all' ? '' : '/' + k}" class="${k === section ? 'active' : ''}">${ic} ${esc(l)} <span class="n">${n}</span></a>`).join('');
+      .map(([k, ic, l, n]) => `<a href="#/p/${id}${k === 'all' ? '' : '/' + k}" data-k="${k}" class="${k === section ? 'active' : ''}">${ic} ${esc(l)} <span class="n">${n}</span></a>`).join('');
     $('#dzHint').textContent = section === 'all' ? 'المنصة هتقترح القسم المناسب لكل ملف من امتداده واسمه' : `سيتم الرفع في قسم: ${SECTIONS[section].label}`;
     const exts = S.store.extensions(id);
     $('#fExt').innerHTML = `<option value="">كل الامتدادات</option>` + exts.map(e => `<option value="${esc(e)}">.${esc(e)}</option>`).join('');
@@ -842,6 +957,18 @@ function viewSettings() {
         </div>
       </section>
       <section class="card">
+        <h3>🔐 الأمان والمظهر</h3>
+        <p class="small" style="margin-top:0"><b>الدخول بالبصمة:</b> ${bio.enabled() ? '<span class="chip ok">مفعّل على الجهاز ده</span>' : '<span class="chip gray">غير مفعّل</span>'}</p>
+        <p class="tiny muted">المنصة هتطلب بصمتك (أو رمز الجهاز) كل ما تفتحها، أو لو فضلت في الخلفية أكتر من 5 دقايق. كل جهاز بيتفعّل لوحده.</p>
+        <div class="btns">
+          ${bio.enabled() ? '<button class="btn" data-s="bio-test">جرّب البصمة</button><button class="btn danger" data-s="bio-off">إلغاء البصمة</button>'
+            : `<button class="btn primary" data-s="bio-on" ${S.bioOk === false ? 'disabled' : ''}>☝️ تفعيل الدخول بالبصمة</button>`}
+        </div>
+        ${!bio.enabled() && S.bioOk === false ? '<p class="tiny muted">الجهاز أو المتصفح ده مفيهوش بصمة/Windows Hello مفعّل.</p>' : ''}
+        <p class="small" style="margin:14px 0 6px"><b>المظهر:</b></p>
+        <div class="seg-ctl">${THEMES.map(([k, l]) => `<button data-theme-set="${k}" class="${(localStorage.getItem('ecc_theme') || 'auto') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      </section>
+      <section class="card">
         <h3>التطبيق</h3>
         <p class="small">ثبّت المنصة كتطبيق على اللابتوب أو الموبايل عشان تفتح بضغطة من غير المتصفح.</p>
         <div class="btns">
@@ -864,10 +991,20 @@ function viewSettings() {
   };
   render();
   v.onclick = async e => {
+    const th = e.target.closest('[data-theme-set]')?.dataset.themeSet;
+    if (th) { setTheme(th); render(); return; }
     const a = e.target.closest('[data-s]')?.dataset.s;
     if (!a) return;
     try {
       if (a === 'root') window.open(S.drive.folderLink(S.store.ids.rootId), '_blank', 'noopener');
+      if (a === 'bio-on') {
+        try { await bio.enroll(S.drive.user?.emailAddress || savedEmail() || 'ECC'); toast('تم تفعيل الدخول بالبصمة ✔', 'ok'); render(); }
+        catch (err) { toast(bioErrorMessage(err), 'error', 6000); }
+      }
+      if (a === 'bio-test') {
+        try { await bio.verify(); toast('البصمة شغالة ✔', 'ok'); } catch (err) { toast(bioErrorMessage(err), 'error'); }
+      }
+      if (a === 'bio-off' && await confirmDialog('إلغاء البصمة', 'المنصة مش هتطلب البصمة تاني على الجهاز ده.', { okLabel: 'إلغاء البصمة' })) { bio.disable(); render(); }
       if (a === 'sync') { await S.store.refresh(true); toast('تمت المزامنة ✔', 'ok'); }
       if (a === 'logout' && await confirmDialog('تسجيل الخروج', 'هتحتاج تسجل الدخول تاني على الجهاز ده. بياناتك على Drive مش هتتأثر.')) {
         S.drive.signOut(); S.store.clearCache(); location.hash = ''; location.reload();

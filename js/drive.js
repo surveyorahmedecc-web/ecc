@@ -54,7 +54,8 @@ export class GoogleDrive {
   everConsented() { return localStorage.getItem('ecc_consented') === '1'; }
 
   // يجب أن تُستدعى من ضغطة زر (النافذة المنبثقة)
-  signIn() {
+  // hint: الإيميل اللي هيتسجل بيه (Google بتختاره تلقائيًا) — select: إظهار اختيار الحساب
+  signIn({ hint = localStorage.getItem('ecc_email') || '', select = false } = {}) {
     return new Promise((resolve, reject) => {
       this.tokenClient.callback = resp => {
         if (resp.error) return reject(new AuthError('لم يتم تسجيل الدخول: ' + resp.error));
@@ -68,7 +69,9 @@ export class GoogleDrive {
         resolve();
       };
       this.tokenClient.error_callback = err => reject(new AuthError('أُغلقت نافذة تسجيل الدخول: ' + (err?.type || '')));
-      this.tokenClient.requestAccessToken({ prompt: this.everConsented() ? '' : 'consent' });
+      const opts = { prompt: select ? 'select_account' : (this.everConsented() ? '' : 'consent') };
+      if (hint) opts.login_hint = hint;
+      this.tokenClient.requestAccessToken(opts);
     });
   }
 

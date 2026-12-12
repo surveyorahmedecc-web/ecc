@@ -14,15 +14,24 @@
  */
 
 function expireEccLinks() {
+  // ملاحظة: appProperties اللي المنصة بتكتبها خاصة بتطبيق المنصة ومش ظاهرة للسكربت،
+  // فبنتعرف على قاعدة البيانات من محتواها (فيها projects و shares).
   const res = Drive.Files.list({
-    q: "name = 'ecc-db.json' and trashed = false",
-    fields: 'files(id,name,appProperties)',
+    q: "name = 'ecc-db.json' and trashed = false and 'me' in owners",
+    fields: 'files(id,name,modifiedTime)',
+    orderBy: 'modifiedTime desc',
     pageSize: 10,
   });
-  const files = (res.files || []).filter(f => f.appProperties && f.appProperties.ecc === 'db');
-  if (!files.length) { console.log('لم يتم العثور على ecc-db.json'); return; }
+  let db = null;
+  (res.files || []).some(f => {
+    try {
+      const j = JSON.parse(DriveApp.getFileById(f.id).getBlob().getDataAsString('UTF-8'));
+      if (j && j.projects && j.shares) { db = j; return true; }
+    } catch (e) { /* ملف تاني بنفس الاسم */ }
+    return false;
+  });
+  if (!db) { console.log('لم يتم العثور على ecc-db.json'); return; }
 
-  const db = JSON.parse(DriveApp.getFileById(files[0].id).getBlob().getDataAsString('UTF-8'));
   const now = Date.now();
   let removed = 0;
   Object.values(db.shares || {}).forEach(s => {
